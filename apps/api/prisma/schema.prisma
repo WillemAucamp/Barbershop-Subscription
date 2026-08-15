@@ -1,0 +1,425 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  PLATFORM_ADMIN
+  SHOP_OWNER
+  SHOP_STAFF
+  BARBER
+  CLIENT
+}
+
+enum SubscriptionStatus {
+  INCOMPLETE
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  PAUSED
+  CANCELED
+}
+
+enum CreditRolloverPolicy {
+  EXPIRE
+  ONE_CYCLE
+  UNLIMITED
+}
+
+enum AvailabilityClass {
+  OPEN_TO_ALL
+  SUBSCRIBER_ONLY
+  WALK_IN_RESERVED
+  PREMIUM_PEAK
+}
+
+enum SlotStatus {
+  OPEN
+  HELD
+  BOOKED
+  BLOCKED
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELED
+  NO_SHOW
+  COMPLETED
+}
+
+enum LedgerEntryType {
+  CYCLE_GRANT
+  BOOKING_RESERVE
+  BOOKING_COMMIT
+  BOOKING_RESTORE
+  FORFEIT_LATE_CANCEL
+  FORFEIT_NO_SHOW
+  ADMIN_ADJUST
+  ROLLOVER_CARRY
+  ROLLOVER_EXPIRE
+  REFUND
+  TIER_CHANGE_PRORATE
+}
+
+enum PaymentProcessor {
+  STRIPE
+  PAYSTACK
+  YOCO
+  MANUAL
+}
+
+enum NotificationChannel {
+  WHATSAPP
+  SMS
+  PUSH
+  EMAIL
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+model Shop {
+  id                     String               @id @default(cuid())
+  name                   String
+  slug                   String               @unique
+  timezone               String               @default("Africa/Johannesburg")
+  currency               String               @default("ZAR")
+  branding               Json                 @default("{}")
+  defaultWalkInPercent   Int                  @default(30)
+  creditRolloverPolicy   CreditRolloverPolicy @default(ONE_CYCLE)
+  lateCancelHours        Int                  @default(4)
+  noShowStrikeLimit      Int                  @default(3)
+  dunningGraceDays       Int                  @default(7)
+  slotHoldSeconds        Int                  @default(120)
+  bookingHorizonDays     Int                  @default(28)
+  defaultSlotMinutes     Int                  @default(30)
+  paymentProcessor       PaymentProcessor     @default(MANUAL)
+  paymentProcessorConfig Json                 @default("{}")
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+
+  users          User[]
+  barbers        Barber[]
+  tiers          SubscriptionTier[]
+  subscriptions  Subscription[]
+  slots          Slot[]
+  bookings       Booking[]
+  releaseRules   SlotReleaseRule[]
+  ledgerEntries  EntitlementLedgerEntry[]
+  operatingHours ShopOperatingHours[]
+  waitlist       WaitlistEntry[]
+  notifications  Notification[]
+  paymentEvents  PaymentEvent[]
+  noShowStrikes  NoShowStrike[]
+}
+
+model ShopOperatingHours {
+  id        String  @id @default(cuid())
+  shopId    String
+  shop      Shop    @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  dayOfWeek Int
+  openTime  String
+  closeTime String
+  closed    Boolean @default(false)
+
+  @@unique([shopId, dayOfWeek])
+}
+
+model User {
+  id           String   @id @default(cuid())
+  shopId       String?
+  shop         Shop?    @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  email        String
+  phone        String?
+  name         String
+  passwordHash String
+  role         UserRole
+  noShowRisk   Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  subscriptions    Subscription[]
+  bookings         Booking[]
+  waitlist         WaitlistEntry[]
+  notifications    Notification[]
+  strikes          NoShowStrike[]
+  createdLedger    EntitlementLedgerEntry[] @relation("LedgerActor")
+
+  @@unique([shopId, email])
+  @@index([email])
+}
+
+model Barber {
+  id          String  @id @default(cuid())
+  shopId      String
+  shop        Shop    @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  userId      String? @unique
+  displayName String
+  bio         String?
+  active      Boolean @default(true)
+  accentColor String  @default("#c4a574")
+
+  hours    BarberHours[]
+  slots    Slot[]
+  bookings Booking[]
+}
+
+model BarberHours {
+  id        String  @id @default(cuid())
+  barberId  String
+  barber    Barber  @relation(fields: [barberId], references: [id], onDelete: Cascade)
+  dayOfWeek Int
+  startTime String
+  endTime   String
+  off       Boolean @default(false)
+
+  @@unique([barberId, dayOfWeek])
+}
+
+model SubscriptionTier {
+  id                    String   @id @default(cuid())
+  shopId                String
+  shop                  Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  name                  String
+  sortOrder             Int
+  monthlyPriceCents     Int
+  walkInEquivalentCents Int
+  entitlementCuts       Int?
+  fairUseMaxBookings    Int?
+  fairUseWindowDays     Int?
+  isNudgeTarget         Boolean  @default(false)
+  description           String?
+  active                Boolean  @default(true)
+  processorPriceId      String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  subscriptions Subscription[]
+  pendingFor    Subscription[] @relation("PendingTier")
+
+  @@index([shopId, sortOrder])
+}
+
+model Subscription {
+  id                      String             @id @default(cuid())
+  shopId                  String
+  shop                    Shop               @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  clientUserId            String
+  client                  User               @relation(fields: [clientUserId], references: [id], onDelete: Cascade)
+  tierId                  String
+  tier                    SubscriptionTier   @relation(fields: [tierId], references: [id])
+  status                  SubscriptionStatus
+  currentPeriodStart      DateTime
+  currentPeriodEnd        DateTime
+  cancelAtPeriodEnd       Boolean            @default(false)
+  canceledAt              DateTime?
+  pastDueSince            DateTime?
+  processorCustomerId     String?
+  processorSubscriptionId String?
+  pendingTierId           String?
+  pendingTier             SubscriptionTier?  @relation("PendingTier", fields: [pendingTierId], references: [id])
+  pendingTierEffectiveAt  DateTime?
+  createdAt               DateTime           @default(now())
+  updatedAt               DateTime           @updatedAt
+
+  ledgerEntries EntitlementLedgerEntry[]
+  balances      EntitlementBalance[]
+  bookings      Booking[]
+
+  @@index([shopId, clientUserId])
+  @@index([shopId, status])
+}
+
+model EntitlementLedgerEntry {
+  id              String           @id @default(cuid())
+  shopId          String
+  shop            Shop             @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  subscriptionId  String
+  subscription    Subscription     @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  type            LedgerEntryType
+  delta           Int
+  periodStart     DateTime
+  periodEnd       DateTime
+  bookingId       String?
+  booking         Booking?         @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  idempotencyKey  String           @unique
+  reason          String?
+  metadata        Json             @default("{}")
+  createdAt       DateTime         @default(now())
+  createdByUserId String?
+  createdBy       User?            @relation("LedgerActor", fields: [createdByUserId], references: [id])
+
+  @@index([subscriptionId, periodStart])
+  @@index([shopId, createdAt])
+}
+
+model EntitlementBalance {
+  subscriptionId String
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  periodStart    DateTime
+  granted        Int          @default(0)
+  used           Int          @default(0)
+  forfeited      Int          @default(0)
+  expired        Int          @default(0)
+  carriedIn      Int          @default(0)
+  remaining      Int          @default(0)
+  version        Int          @default(0)
+
+  @@id([subscriptionId, periodStart])
+}
+
+model SlotReleaseRule {
+  id                    String             @id @default(cuid())
+  shopId                String
+  shop                  Shop               @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  name                  String
+  priority              Int
+  enabled               Boolean            @default(true)
+  daysOfWeek            Int[]
+  startTime             String?
+  endTime               String?
+  barberIds             String[]
+  setClass              AvailabilityClass?
+  subscriberSlotsPerDay Int?
+  excludedTierIds       String[]
+  minTierSortOrder      Int?
+  walkInPercentOverride Int?
+  notes                 String?
+  createdAt             DateTime           @default(now())
+  updatedAt             DateTime           @updatedAt
+
+  @@index([shopId, priority])
+}
+
+model Slot {
+  id                   String            @id @default(cuid())
+  shopId               String
+  shop                 Shop              @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  barberId             String
+  barber               Barber            @relation(fields: [barberId], references: [id], onDelete: Cascade)
+  startAt              DateTime
+  endAt                DateTime
+  availabilityClass    AvailabilityClass @default(OPEN_TO_ALL)
+  status               SlotStatus        @default(OPEN)
+  holdExpiresAt        DateTime?
+  holdByUserId         String?
+  excludedTierIds      String[]          @default([])
+  minTierSortOrder     Int?
+  bookingId            String?           @unique
+  version              Int               @default(0)
+  generatedFromRuleIds String[]          @default([])
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  booking Booking?
+
+  @@unique([barberId, startAt])
+  @@index([shopId, startAt, status])
+  @@index([barberId, startAt])
+}
+
+model Booking {
+  id                  String        @id @default(cuid())
+  shopId              String
+  shop                Shop          @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  slotId              String        @unique
+  slot                Slot          @relation(fields: [slotId], references: [id])
+  clientUserId        String
+  client              User          @relation(fields: [clientUserId], references: [id])
+  subscriptionId      String?
+  subscription        Subscription? @relation(fields: [subscriptionId], references: [id])
+  barberId            String
+  barber              Barber        @relation(fields: [barberId], references: [id])
+  status              BookingStatus
+  entitlementConsumed Boolean       @default(true)
+  canceledAt          DateTime?
+  cancelReason        String?
+  lateCancel          Boolean       @default(false)
+  noShowAt            DateTime?
+  completedAt         DateTime?
+  idempotencyKey      String        @unique
+  reminder24hSentAt   DateTime?
+  reminder2hSentAt    DateTime?
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  ledgerEntries EntitlementLedgerEntry[]
+  strike        NoShowStrike?
+
+  @@index([shopId, clientUserId])
+  @@index([shopId, status])
+}
+
+model WaitlistEntry {
+  id                String    @id @default(cuid())
+  shopId            String
+  shop              Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  clientUserId      String
+  client            User      @relation(fields: [clientUserId], references: [id])
+  preferredBarberId String?
+  windowStart       DateTime
+  windowEnd         DateTime
+  status            String    @default("active")
+  createdAt         DateTime  @default(now())
+}
+
+model NoShowStrike {
+  id           String   @id @default(cuid())
+  shopId       String
+  shop         Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  clientUserId String
+  client       User     @relation(fields: [clientUserId], references: [id])
+  bookingId    String   @unique
+  booking      Booking  @relation(fields: [bookingId], references: [id])
+  createdAt    DateTime @default(now())
+}
+
+model PaymentEvent {
+  id               String           @id @default(cuid())
+  shopId           String
+  shop             Shop             @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  processor        PaymentProcessor
+  processorEventId String           @unique
+  type             String
+  payload          Json
+  processedAt      DateTime?
+  createdAt        DateTime         @default(now())
+}
+
+model Notification {
+  id             String              @id @default(cuid())
+  shopId         String
+  shop           Shop                @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User                @relation(fields: [userId], references: [id])
+  channel        NotificationChannel
+  template       String
+  payload        Json
+  status         NotificationStatus  @default(PENDING)
+  scheduledFor   DateTime
+  sentAt         DateTime?
+  idempotencyKey String              @unique
+  createdAt      DateTime            @default(now())
+
+  @@index([status, scheduledFor])
+}
+
+model IdempotencyRecord {
+  key         String   @id
+  shopId      String?
+  method      String
+  path        String
+  requestHash String
+  statusCode  Int
+  response    Json
+  createdAt   DateTime @default(now())
+  expiresAt   DateTime
+}
